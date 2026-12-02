@@ -206,7 +206,7 @@ textarea.in{min-height:70px;resize:vertical}
   <button data-act="restore">📂 バックアップから読み込む（今のデータと置き換え）</button>
   <button data-act="help">❓ 使い方</button>
   <p class="hint" id="usage"></p>
-  <p class="hint">アプリのバージョン：2026-11-12a（多言語）</p>
+  <p class="hint">アプリのバージョン：2026-12-02（多言語）</p>
   <div class="foot"><span class="grow"></span><button class="btn" data-act="close">閉じる</button></div>
   <input type="file" id="restoreIn" hidden>
   <input type="file" id="mergeIn" hidden>
@@ -640,11 +640,95 @@ async function docBody(tids,src,multi=false){ // src: id -> url
   }
   return h;
 }
+// 印刷・PDF：ホーム画面のアプリでは印刷画面が開かない端末があるため、PDFをアプリの中で作って渡す
 async function doPrint(tids){
-  $('#print').innerHTML=await docBody(tids,photoURL);
-  const imgs=[...$('#print').querySelectorAll('img')];
-  await Promise.all(imgs.map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r;})));
-  window.print();
+  toast('PDFを作っています…');
+  try{
+    const {blob,pages}=await buildPdf(tids);
+    const name=tids.length>1?'全部屋タイプ':(S.types.find(t=>t.id===tids[0])||{}).name||'';
+    DLV_NOTE=`PDF ${pages}ページ・約${(blob.size/1048576).toFixed(1)}MB\n印刷するときは「送る」→「プリント」、保存は「この端末に保存」`;
+    await deliver(blob,`客室チェック項目_${name}_${today()}.pdf`);
+  }catch(err){
+    // うまく作れないときは、これまでの印刷画面を使う
+    $('#print').innerHTML=await docBody(tids,photoURL);
+    const imgs=[...$('#print').querySelectorAll('img')];
+    await Promise.all(imgs.map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r;})));
+    window.print();
+  }
+}
+async function buildPdf(tids){
+  const W=1240,H=1754,M=72,NAVY='#1F4E78';          // A4（150dpi相当）
+  const FF='-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Meiryo",'+FONTS+',sans-serif';
+  const jpgs=[];let cv=null,cx=null,y=0,pageNo=0;
+  const font=(px,b)=>{cx.font=`${b?'700 ':''}${px}px ${FF}`;};
+  const finish=async()=>{if(!cv)return;font(20);cx.fillStyle='#888';cx.textAlign='center';cx.fillText(`- ${pageNo} -`,W/2,H-M+20);cx.textAlign='left';
+    const b=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.85));jpgs.push(new Uint8Array(await b.arrayBuffer()));cv.width=cv.height=1;cv=null;};
+  const newPage=async()=>{await finish();cv=document.createElement('canvas');cv.width=W;cv.height=H;cx=cv.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,W,H);cx.textBaseline='top';y=M;pageNo++;};
+  const wrap=(text,maxW)=>{const out=[];for(const para of String(text).split('\n')){let line='';for(const ch of [...para]){const t=line+ch;if(line&&cx.measureText(t).width>maxW){out.push(line);line=ch;}else line=t;}out.push(line);}return out;};
+  const room=async h=>{if(y+h>H-M-30)await newPage();};
+  const d=new Date(),dateTxt=`${uw('作成日')}：${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`;
+  const X=M+76,TW=W-M-X;
+  for(const sec of sectionsOf(tids)){
+    await newPage();
+    const list=itemsOf(sec.tid).filter(it=>!sec.wing||!it.wing||it.wing===sec.wing);
+    font(22);cx.fillStyle='#888';cx.fillText(`${uw('客室チェック項目')}　${dateTxt}`,M,y);y+=36;
+    font(42,true);cx.fillStyle=NAVY;for(const l of wrap(secTitle(sec,LANG),W-2*M)){cx.fillText(l,M,y);y+=54;}
+    font(24);cx.fillStyle='#555';cx.fillText(`${uw('全')} ${list.length} ${uw('項目')}`,M,y);y+=34;
+    cx.fillStyle=NAVY;cx.fillRect(M,y,W-2*M,5);y+=24;
+    if(!list.length){font(26);cx.fillStyle='#888';cx.fillText(uw('項目なし'),M,y);continue;}
+    let prev=null;
+    for(const [i,it] of list.entries()){
+      // 文字の高さを先に計算
+      font(30,true);const tl=wrap(itr(it,'text'),TW);
+      const js=LANG!=='ja'&&itr(it,'text')!==it.text?it.text:'';font(22);const jl=js?wrap(js,TW):[];
+      const sets=(it.sets!==''&&it.sets!=null)?`${uw('セット数')}：${it.sets} ${tr(it.unit||'')}`:'';
+      font(24);const nl=it.note?wrap(itr(it,'note'),TW):[];
+      const textH=tl.length*40+jl.length*30+(sets?34:0)+nl.length*32+10;
+      const head=it.area!==prev?52:0;
+      await room(head+textH+(it.photos.length?40:0));
+      if(head){font(28,true);cx.fillStyle=NAVY;cx.fillText(`■ ${it.area?tr(it.area):uw('エリア未設定')}`,M,y+6);y+=head;prev=it.area;}
+      // 番号
+      cx.fillStyle=NAVY;cx.beginPath();cx.arc(M+28,y+22,26,0,Math.PI*2);cx.fill();
+      font(26,true);cx.fillStyle='#fff';cx.textAlign='center';cx.fillText(String(i+1),M+28,y+8);cx.textAlign='left';
+      let ty=y;
+      font(30,true);cx.fillStyle='#111';for(const l of tl){cx.fillText(l,X,ty);ty+=40;}
+      if(jl.length){font(22);cx.fillStyle='#777';for(const l of jl){cx.fillText(l,X,ty);ty+=30;}}
+      if(sets){font(24,true);cx.fillStyle='#8A5A00';cx.fillText(sets,X,ty);ty+=34;}
+      if(nl.length){font(24);cx.fillStyle='#444';for(const l of nl){cx.fillText(l,X,ty);ty+=32;}}
+      y=ty+6;
+      // 写真（1行に3枚まで）
+      const ph=[];for(const p of it.photos){const u=await photoURL(p);if(u){try{ph.push(await loadImg(u));}catch(_){}}}
+      const pw=Math.floor((TW-24)/3),phh=Math.round(pw*0.75);
+      for(let k=0;k<ph.length;k+=3){
+        await room(phh+14);
+        ph.slice(k,k+3).forEach((img,j)=>{const x=X+j*(pw+12),s=Math.max(pw/img.naturalWidth,phh/img.naturalHeight),sw=pw/s,sh=phh/s;
+          cx.drawImage(img,(img.naturalWidth-sw)/2,(img.naturalHeight-sh)/2,sw,sh,x,y,pw,phh);cx.strokeStyle='#ccc';cx.lineWidth=2;cx.strokeRect(x,y,pw,phh);});
+        y+=phh+14;
+      }
+      cx.fillStyle='#E1E5EA';cx.fillRect(X,y+4,TW,2);y+=22;
+    }
+  }
+  await finish();
+  return {blob:pdfFromJpegs(jpgs,W,H),pages:jpgs.length};
+}
+function pdfFromJpegs(jpgs,w,h){ // JPEG画像を1ページずつ貼ったPDFを組み立てる
+  const enc=new TextEncoder(),parts=[],offs=[];let len=0;
+  const push=x=>{const b=typeof x==='string'?enc.encode(x):x;parts.push(b);len+=b.length;};
+  const obj=(id,...body)=>{offs[id]=len;push(`${id} 0 obj\n`);body.forEach(push);push('\nendobj\n');};
+  push(new Uint8Array([0x25,0x50,0x44,0x46,0x2D,0x31,0x2E,0x34,0x0A,0x25,0xE2,0xE3,0xCF,0xD3,0x0A])); // %PDF-1.4
+  const n=jpgs.length,PW=595.28,PH=841.89;
+  obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2,`<< /Type /Pages /Kids [${jpgs.map((_,i)=>`${3+3*i} 0 R`).join(' ')}] /Count ${n} >>`);
+  jpgs.forEach((b,i)=>{
+    obj(3+3*i,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${5+3*i} 0 R >> >> /Contents ${4+3*i} 0 R >>`);
+    const cs=`q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(4+3*i,`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+    obj(5+3*i,`<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${b.length} >>\nstream\n`,b,'\nendstream');
+  });
+  const total=2+3*n,xo=len;
+  push(`xref\n0 ${total+1}\n0000000000 65535 f \n`+Array.from({length:total},(_,k)=>String(offs[k+1]).padStart(10,'0')+' 00000 n \n').join(''));
+  push(`trailer\n<< /Size ${total+1} /Root 1 0 R >>\nstartxref\n${xo}\n%%EOF\n`);
+  return new Blob(parts,{type:'application/pdf'});
 }
 const FONTS='"Khmer Sangam MN","Noto Sans Khmer","Kohinoor Devanagari","Noto Sans Devanagari"';
 async function exportViewer(tids){
