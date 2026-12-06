@@ -206,7 +206,7 @@ textarea.in{min-height:70px;resize:vertical}
   <button data-act="restore">📂 バックアップから読み込む（今のデータと置き換え）</button>
   <button data-act="help">❓ 使い方</button>
   <p class="hint" id="usage"></p>
-  <p class="hint">アプリのバージョン：2026-12-05（多言語）</p>
+  <p class="hint">アプリのバージョン：2026-12-06（多言語）</p>
   <div class="foot"><span class="grow"></span><button class="btn" data-act="close">閉じる</button></div>
   <input type="file" id="restoreIn" hidden>
   <input type="file" id="mergeIn" hidden>
@@ -581,9 +581,9 @@ $('#menuOv').onclick=async e=>{
   if(e.target===e.currentTarget){e.currentTarget.classList.remove('show');return;}
   const a=e.target.closest('[data-act]')?.dataset.act; if(!a)return;
   $('#menuOv').classList.remove('show');
-  if(a==='viewCur')exportViewer([cur]);
+  if(a==='viewCur'){ONLY_WING=wingNow();exportViewer([cur]).finally(()=>{ONLY_WING='';});}
   if(a==='viewAll')exportViewer(S.types.map(t=>t.id));
-  if(a==='printCur')doPrint([cur]);
+  if(a==='printCur'){ONLY_WING=wingNow();doPrint([cur]).finally(()=>{ONLY_WING='';});}
   if(a==='printAll')doPrint(S.types.map(t=>t.id));
   if(a==='types')openTypes();
   if(a==='copy')openCopy();
@@ -624,7 +624,9 @@ $('#dlvClose').onclick=()=>$('#dlvOv').classList.remove('show');
 const today=()=>{const d=new Date();return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;};
 // 書き出しの区切り：棟のある部屋タイプは棟ごとに分ける
 const secTitle=(sec,l)=>{const t=S.types.find(x=>x.id===sec.tid);return sec.wing?`${tr(t.name,l)}（${tr(sec.wing,l)}）`:tr(t.name,l);};
-function sectionsOf(tids){const out=[];for(const tid of tids){const t=S.types.find(x=>x.id===tid),ws=t.wings||[];
+// 「この部屋タイプ」で書き出すとき、棟（部屋）を選んでいればその棟だけにする
+let ONLY_WING='';
+function sectionsOf(tids){const out=[];for(const tid of tids){const t=S.types.find(x=>x.id===tid),ws=(t.wings||[]).filter(w=>!ONLY_WING||tids.length>1||w===ONLY_WING);
   if(ws.length)ws.forEach((w,i)=>out.push({id:`${tid}-${i}`,tid,wing:w,title:`${t.name}（${w}）`}));else out.push({id:tid,tid,wing:'',title:t.name});}return out;}
 // 書き出し用の文字：multi のときは3言語を入れ、表示中の言語だけ見せる
 const ML=(f,multi)=>multi?LANGS.map(([l])=>`<span class="L-${l}">${esc(f(l))}</span>`).join(''):esc(f(LANG));
