@@ -204,11 +204,13 @@ textarea.in{min-height:70px;resize:vertical}
   <button data-act="slim">🗜 この端末の写真を軽くする</button>
   <button data-act="merge">🤝 相手のファイルと合体読み込み</button>
   <button data-act="restore">📂 バックアップから読み込む（今のデータと置き換え）</button>
+  <button data-act="partial">↩ バックアップから一部だけ戻す（部屋タイプ・棟を選ぶ）</button>
   <button data-act="help">❓ 使い方</button>
   <p class="hint" id="usage"></p>
-  <p class="hint">アプリのバージョン：2026-12-06（多言語）</p>
+  <p class="hint">アプリのバージョン：2026-12-06b（多言語）</p>
   <div class="foot"><span class="grow"></span><button class="btn" data-act="close">閉じる</button></div>
   <input type="file" id="restoreIn" hidden>
+  <input type="file" id="partialIn" hidden>
   <input type="file" id="mergeIn" hidden>
 </div></div>
 
@@ -222,6 +224,18 @@ textarea.in{min-height:70px;resize:vertical}
   <div id="areaRows"></div>
   <button class="btn" id="addArea">＋ エリアを追加</button>
   <div class="foot"><span class="grow"></span><button class="btn" id="typesCancel">キャンセル</button><button class="btn pri" id="typesSave">保存</button></div>
+</div></div>
+
+<!-- 一部だけ戻す -->
+<div class="ov" id="partOv"><div class="sheet">
+  <h2>バックアップから一部だけ戻す</h2>
+  <p class="hint" id="partInfo"></p>
+  <label class="l">戻す部屋タイプ</label>
+  <select class="in" id="partType"></select>
+  <label class="l" id="partWingLbl">戻す棟</label>
+  <select class="in" id="partWing"></select>
+  <p class="hint" id="partPrev" style="margin-top:10px"></p>
+  <div class="foot"><span class="grow"></span><button class="btn" id="partCancel">キャンセル</button><button class="btn pri" id="partDo">戻す</button></div>
 </div></div>
 
 <!-- コピー -->
@@ -445,6 +459,7 @@ $('#list').onclick=async e=>{
   if(wb){curWing[cur]=wb.dataset.wing;try{localStorage.setItem('wing',JSON.stringify(curWing))}catch(_){}render();return;}
   const up=e.target.closest('[data-up]'),dn=e.target.closest('[data-down]');
   if(up||dn){
+    const W=wingNow();if(W)await splitCommon(cur,W);
     const list=itemsOf(cur).filter(visible),i=list.findIndex(x=>x.id===(up?up.dataset.up:dn.dataset.down)),j=up?i-1:i+1;
     if(j<0||j>=list.length)return;
     [list[i].order,list[j].order]=[list[j].order,list[i].order];
@@ -488,7 +503,7 @@ function areasFor(tid){
 function areaChips(){ $('#fArea').innerHTML=areasFor(cur).map(a=>`<button type="button" class="${a===E.area?'on':''}">${esc(a)}</button>`).join(''); }
 $('#fArea').onclick=e=>{const b=e.target.closest('button');if(!b)return;E.area=b.textContent;areaChips();};
 function wingChips(){const ws=wingsOf(cur);$('#fWingLbl').textContent=`対象の${wingLabel(cur)}`;$('#fWingBox').style.display=ws.length?'':'none';
-  $('#fWing').innerHTML=[['',`全部の${wingLabel(cur)}（共通）`],...ws.map(x=>[x,x+'のみ'])].map(([v,l])=>`<button type="button" data-w="${esc(v)}" class="${v===E.wing?'on':''}">${esc(l)}</button>`).join('');}
+  $('#fWing').innerHTML=[...(wingNow()?[]:[['',`全部の${wingLabel(cur)}（共通）`]]),...ws.map(x=>[x,x+'のみ'])].map(([v,l])=>`<button type="button" data-w="${esc(v)}" class="${v===E.wing?'on':''}">${esc(l)}</button>`).join('');}
 $('#fWing').onclick=e=>{const b=e.target.closest('[data-w]');if(!b)return;E.wing=b.dataset.w;wingChips();};
 async function photoRow(busy=0){
   const n=E.photos.length;
@@ -503,7 +518,7 @@ $('#fPhotos').onclick=e=>{
 function openEdit(id){
   const list=itemsOf(cur), shown=list.filter(visible), it=id?S.items.find(x=>x.id===id):null;
   const last=shown[shown.length-1];
-  E={id,wing:it?(it.wing||''):'',area:it?it.area:(last?last.area:areasFor(cur)[0]),photos:it?[...it.photos]:[],added:[],removed:[]};
+  E={id,wing:wingNow()||(it?(it.wing||''):''),area:it?it.area:(last?last.area:areasFor(cur)[0]),photos:it?[...it.photos]:[],added:[],removed:[]};
   $('#editTitle').textContent=it?'項目を編集':'項目を追加';
   $('#fOrder').value=it?(shown.indexOf(it)+1||list.indexOf(it)+1):shown.length+1;
   $('#fText').value=it?it.text:'';
@@ -549,6 +564,8 @@ async function saveItem(){
   const text=$('#fText').value.trim();
   if(!text){alert('確認項目を入力してください');return;}
   let it=E.id?S.items.find(x=>x.id===E.id):null;
+  const W=wingNow();
+  if(W&&(!it||!it.wing))await splitCommon(cur,W); // 共通の項目は棟ごとに分けてから、この棟の分だけ直す
   if(!it){it={id:uid(),typeId:cur};S.items.push(it);}
   Object.assign(it,{wing:wingsOf(cur).includes(E.wing)?E.wing:'',area:E.area,text,sets:$('#fSets').value===''?'':Number($('#fSets').value),unit:$('#fUnit').value.trim(),note:$('#fNote').value.trim(),photos:E.photos});
   { // 手で入れた訳（空欄は自動の訳を使う）
@@ -567,10 +584,80 @@ async function saveItem(){
 $('#delBtn').onclick=async()=>{
   if(!confirm('この項目を削除しますか？'))return;
   const it=S.items.find(x=>x.id===E.id);
+  const W=wingNow();if(W&&!it.wing)await splitCommon(cur,W); // ほかの棟には残す
   for(const p of new Set([...it.photos,...E.added]))await delPhoto(p);
   S.items=S.items.filter(x=>x!==it);renumber(cur);
   await save();$('#editOv').classList.remove('show');E=null;render();toast('削除しました');
 };
+
+/* ---------- バックアップから一部だけ戻す ---------- */
+let PJ=null;
+$('#partialIn').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{
+    let j;try{j=JSON.parse(await f.text());}catch(_){throw new Error('バックアップ（.json）のファイルではないようです');}
+    if(j.app!==APP_ID||!j.data)throw new Error('このアプリのバックアップではありません');
+    const mine=S;let B;S=JSON.parse(JSON.stringify(j.data));try{addKids();}finally{B=S;S=mine;}
+    PJ={j,B};
+    $('#partInfo').textContent=`「${f.name}」から、選んだ部屋タイプ（棟）の項目だけを今のデータに戻します。ほかの部屋タイプ・棟は変わりません。`;
+    $('#partType').innerHTML=S.types.map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${esc(t.name)}</option>`).join('');
+    partWings();$('#partOv').classList.add('show');
+  }catch(err){alert('読み込めませんでした：'+err.message);}
+};
+function partSrc(){ // バックアップ側の該当項目
+  const tid=$('#partType').value,t=S.types.find(x=>x.id===tid),w=$('#partWing').value;
+  const bt=PJ.B.types.find(x=>x.id===tid)||PJ.B.types.find(x=>x.name===t.name);
+  if(!bt)return [];
+  return PJ.B.items.filter(it=>it.typeId===bt.id&&(!w||!it.wing||it.wing===w)).sort((a,b)=>a.order-b.order);
+}
+function partWings(){
+  const tid=$('#partType').value,ws=wingsOf(tid);
+  $('#partWingLbl').style.display=$('#partWing').style.display=ws.length?'':'none';
+  $('#partWingLbl').textContent=`戻す${wingLabel(tid)}`;
+  $('#partWing').innerHTML=ws.map(w=>`<option value="${esc(w)}" ${w===curWing[tid]?'selected':''}>${esc(w)}</option>`).join('')+`<option value="">すべて（部屋タイプ全体）</option>`;
+  partPrev();
+}
+function partPrev(){const n=partSrc().length;$('#partPrev').textContent=`バックアップの中の項目：${n}項目（写真も一緒に戻します）`;}
+$('#partType').onchange=partWings;$('#partWing').onchange=partPrev;
+$('#partCancel').onclick=()=>{$('#partOv').classList.remove('show');PJ=null;};
+$('#partDo').onclick=async()=>{
+  const tid=$('#partType').value,w=$('#partWing').value,t=S.types.find(x=>x.id===tid),src=partSrc();
+  const label=w?`${t.name}（${w}）`:t.name;
+  if(!confirm(`今の「${label}」の項目を、バックアップの${src.length}項目に戻します。よろしいですか？`))return;
+  toast('戻しています…');
+  if(w)await splitCommon(tid,w); // ほかの棟の分は残す
+  const drop=S.items.filter(it=>it.typeId===tid&&(!w||it.wing===w));
+  for(const it of drop)for(const ph of it.photos)await delPhoto(ph);
+  S.items=S.items.filter(it=>!drop.includes(it));
+  let base=Math.max(0,...itemsOf(tid).map(x=>x.order));
+  for(const it of src){
+    const photos=[];for(const ph of it.photos||[]){const v=photoOf(PJ.j,ph);if(!v)continue;const id=uid();await dbPut('photos',id,v);try{await dbPut('photos',id+':t',shrink(await loadImg(v),240,0.6));}catch(_){}photos.push(id);}
+    const c={...JSON.parse(JSON.stringify(it)),id:uid(),typeId:tid,order:++base,photos};
+    if(w)c.wing=w;else if(c.wing&&!wingsOf(tid).includes(c.wing))c.wing='';
+    if(!areasFor(tid).includes(c.area))S.areas.push(c.area);
+    S.items.push(c);
+  }
+  renumber(tid);await save();
+  $('#partOv').classList.remove('show');PJ=null;cur=tid;if(w)curWing[tid]=w;render();
+  alert(`「${label}」を${src.length}項目に戻しました。`);
+};
+
+/* ---------- 棟ごとに分ける ---------- */
+// 棟（部屋）を選んで変えるとき：共通の項目を棟ごとの項目に分け、選んでいる棟だけを変える。
+// 元の項目（写真も）は選んでいる棟のものに、ほかの棟には写真ごと複製を作る。
+async function splitCommon(tid,keep){
+  const ws=wingsOf(tid);if(!ws.length||!ws.includes(keep))return false;
+  const commons=itemsOf(tid).filter(it=>!it.wing);if(!commons.length)return false;
+  for(const it of commons){
+    for(const w of ws){if(w===keep)continue;
+      const photos=[];for(const ph of it.photos){const id=await copyPhoto(ph);if(id)photos.push(id);}
+      S.items.push({...JSON.parse(JSON.stringify(it)),id:uid(),wing:w,photos});
+    }
+    it.wing=keep;
+  }
+  toast(`${wingLabel(tid)}ごとに分けました（ほかの${wingLabel(tid)}はそのまま）`);
+  return true;
+}
 
 /* ---------- メニュー ---------- */
 $('#menuBtn').onclick=async()=>{
@@ -593,6 +680,7 @@ $('#menuOv').onclick=async e=>{
   if(a==='backup')backup();
   if(a==='slim')slimPhotos();
   if(a==='restore')$('#restoreIn').click();
+  if(a==='partial')$('#partialIn').click();
   if(a==='merge')$('#mergeIn').click();
   if(a==='help')$('#helpOv').classList.add('show');
 };
